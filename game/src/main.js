@@ -14,7 +14,7 @@ import { mulberry32 } from './random.js';
 import { sfx } from './audio.js';
 import {
   drawBackdrop, drawBody, drawStarbase, drawShip, drawScannerRing,
-  drawParticles, drawVignette,
+  drawParticles, drawVignette, drawAsteroids,
 } from './render.js';
 import {
   drawGauges, drawLog, drawMinimap, drawCenterMessage, drawSurveyPrompt,
@@ -138,6 +138,7 @@ function draw() {
   drawBackdrop(ctx, view, fields, state.time);
   drawStarbase(ctx, view, state.sector.base, state.time);
   for (const body of state.sector.bodies) drawBody(ctx, view, body, state.ship, state.time);
+  drawAsteroids(ctx, view, state.sector.asteroids, state.time);
   drawParticles(ctx, view, particles);
   drawScannerRing(ctx, view, state.ship, scanner);
   drawShip(ctx, view, state.ship, state.time);
@@ -180,7 +181,7 @@ function composeShot(kind) {
     for (const b of bodies) if (Math.hypot(b.x - x, b.y - y) < r) b.charted = true;
   };
   const fillLog = (n, dataEach, artifacts) => {
-    const far = [...bodies].filter((b) => !b.catalogued)
+    const far = [...bodies].filter((b) => !b.catalogued && b.kind !== 'moon')
       .sort((a, b) => Math.abs(a.depth - 2400) - Math.abs(b.depth - 2400));
     for (let i = 0; i < n && i < far.length; i++) {
       const e = fakeEntry(far[i], rng, dataEach + i * 3, i < artifacts, i === 1 ? 12 : 0);
@@ -196,26 +197,41 @@ function composeShot(kind) {
     chartNear(state.ship.x, state.ship.y, 1500);
   };
 
+  // Compose the cover between a gas giant and its nearest neighbour
+  // (380–950 u away), so the frame holds two worlds with the ship
+  // drifting between them and its drive lit. The tight pass keeps both
+  // worlds' labels inside the frame; the loose pass takes any pair.
+  const pairPose = (anchor, tight) => {
+    const cands = bodies
+      .filter((b) => b !== anchor && b.kind === 'planet')
+      .map((b) => ({ b, d: Math.hypot(b.x - anchor.x, b.y - anchor.y) }))
+      .filter((o) => o.d > 380 && o.d < 950);
+    const picked = (tight
+      // Tight: both worlds keep their discs and labels inside the
+      // 1280x960 frame from the midpoint — half the pair vector plus
+      // the world's radius must clear the frame's half-size.
+      ? cands.filter((o) => Math.abs(o.b.x - anchor.x) < 900 && Math.abs(o.b.y - anchor.y) < 680)
+      : cands
+    ).sort((a, c) => a.d - c.d)[0];
+    if (!picked) return false;
+    const mx = (anchor.x + picked.b.x) / 2;
+    const my = (anchor.y + picked.b.y) / 2;
+    state.ship.x = mx;
+    state.ship.y = my;
+    state.ship.angle = Math.atan2(anchor.y - my, anchor.x - mx);
+    chartNear(mx, my, 1500);
+    return true;
+  };
+
   state.phase = 'play';
   if (kind === 'cover') {
-    // Compose the cover beside a gas giant, preferring one where a
-    // second world also lands inside the frame (the shot viewport is
-    // 1280x960 world units, centred on the ship): two distinct planets,
-    // the ship drifting between them with its drive lit.
     let posed = false;
     for (const g of bodies.filter((b) => b.type === 'gas')) {
-      const px = g.x - g.radius - 250;
-      const py = g.y + 90;
-      const second = bodies.find((b) => b !== g && b.kind === 'planet'
-        && Math.abs(b.x - px) < 560 && Math.abs(b.y - py) < 400
-        && Math.hypot(b.x - px, b.y - py) > 320);
-      if (second) {
-        state.ship.x = px;
-        state.ship.y = py;
-        state.ship.angle = Math.atan2(g.y - py, g.x - px);
-        chartNear(px, py, 1500);
-        posed = true;
-        break;
+      if (pairPose(g, true)) { posed = true; break; }
+    }
+    if (!posed) {
+      for (const g of bodies.filter((b) => b.type === 'gas')) {
+        if (pairPose(g, false)) { posed = true; break; }
       }
     }
     if (!posed) pose(byType('gas'), -byType('gas').radius - 250, 90, -0.35);
@@ -232,11 +248,37 @@ function composeShot(kind) {
     state.ship.thrusting = true;
     fillLog(6, 18, 1);
     state.fuel = 48;
-    scanner.pingAge = SCAN.pingSeconds * 0.34;
+    // A later ping: the ring is wide enough to cross the ice world and
+    // read as a scanner answer, not a thin arc.
+    scanner.pingAge = SCAN.pingSeconds * 0.52;
     scanner.cooldown = 1;
   } else if (kind === 'far') {
-    const lava = byType('lava') ?? byType('crystal');
-    pose(lava, -lava.radius - 210, 120, -0.9);
+    // Deep sector, low fuel: ship between a far world and its nearest
+    // neighbour — the first lava or crystal world that has one close
+    // enough to share the frame (Zorsova Minor's lava + crystal pair).
+    let posed = false;
+    for (const anchor of bodies.filter((b) => b.type === 'lava' || b.type === 'crystal')) {
+      if (pairPose(anchor, true)) { posed = true; break; }
+    }
+    if (!posed) {
+      // No close pair: fall back to the nearest asteroid cluster so the
+      // frame holds the molten world and rocks, not just empty sky.
+      const lava = byType('lava') ?? byType('crystal');
+      let best = null;
+      let bestD = Infinity;
+      for (const a of state.sector.asteroids) {
+        const d = Math.hypot(a.x - lava.x, a.y - lava.y);
+        if (d < bestD) { bestD = d; best = a; }
+      }
+      if (best && bestD < 1100) {
+        state.ship.x = (lava.x + best.x) / 2;
+        state.ship.y = (lava.y + best.y) / 2;
+        state.ship.angle = Math.atan2(lava.y - state.ship.y, lava.x - state.ship.x);
+        chartNear(state.ship.x, state.ship.y, 1500);
+      } else {
+        pose(lava, -lava.radius - 150, 120, -0.9);
+      }
+    }
     state.ship.flame = 0.8;
     state.ship.thrusting = true;
     fillLog(9, 26, 3);

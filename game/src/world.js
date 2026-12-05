@@ -65,33 +65,124 @@ export function generateSector(seed) {
     place('anomaly', pick(rng, ANOMALY_KEYS), lo, hi);
   }
 
+  // Moons: small cratered worlds riding beside the big planets, so a
+  // frame that holds one world often holds two. They are dressing, not
+  // discoveries — the scanner and the survey ignore them. The largest
+  // planets get them first, so the cover shot's gas giant has one.
+  const big = bodies.filter((b) => b.kind === 'planet' && b.radius >= 68)
+    .sort((a, b) => b.radius - a.radius);
+  for (let i = 0; i < Math.min(7, big.length); i++) {
+    const parent = big[i];
+    const ang = rng() * Math.PI * 2;
+    const orbit = parent.radius + range(rng, 96, 190);
+    bodies.push({
+      id: bodies.length,
+      kind: 'moon',
+      type: 'rock',
+      label: 'Moon',
+      name: `${parent.name} moon`,
+      x: parent.x + Math.cos(ang) * orbit,
+      y: parent.y + Math.sin(ang) * orbit,
+      radius: range(rng, 11, 19),
+      seed: Math.floor(rng() * 1e9),
+      depth: parent.depth,
+      parent: parent.id,
+      charted: false,
+      catalogued: false,
+    });
+  }
+
   return {
     seed,
     base: { x: baseX, y: baseY, radius: WORLD.baseRadius },
     bodies,
+    asteroids: asteroidFields(seed, bodies),
   };
 }
 
-// Nebula clouds for the backdrop: a handful of huge soft colour fields
-// in world space, drawn with parallax so they drift behind the action.
-export function nebulaFields(seed) {
-  const rng = mulberry32(seed ^ 0x51ab);
-  const palettes = [
-    [88, 44, 150],   // violet
-    [16, 92, 120],   // teal
-    [150, 52, 96],   // magenta rose
-    [30, 60, 160],   // deep blue
-    [170, 92, 34],   // ember amber
-    [22, 120, 96],   // jade
-  ];
-  const fields = [];
-  for (let i = 0; i < 9; i++) {
-    fields.push({
-      x: range(rng, 0, WORLD.size),
-      y: range(rng, 0, WORLD.size),
-      r: range(rng, 1500, 3200),
-      colour: palettes[i % palettes.length],
+// Asteroid dressing: tight clusters of tumbling rocks parked near worlds,
+// plus a scattering of lone rocks, so no stretch of space reads empty.
+export function asteroidFields(seed, bodies) {
+  const rng = mulberry32(seed ^ 0xae57);
+  const rocks = [];
+  const planets = bodies.filter((b) => b.kind === 'planet');
+  const clusters = 9;
+  for (let c = 0; c < clusters; c++) {
+    const anchor = planets[Math.floor(rng() * planets.length)];
+    const ca = rng() * Math.PI * 2;
+    const cd = anchor.radius + range(rng, 190, 430);
+    const cx = anchor.x + Math.cos(ca) * cd;
+    const cy = anchor.y + Math.sin(ca) * cd;
+    const n = 10 + Math.floor(rng() * 7);
+    for (let i = 0; i < n; i++) {
+      const a = rng() * Math.PI * 2;
+      const d = range(rng, 0, 150);
+      rocks.push({
+        x: cx + Math.cos(a) * d,
+        y: cy + Math.sin(a) * d,
+        r: range(rng, 5, 17),
+        seed: Math.floor(rng() * 1e9),
+        rot: rng() * Math.PI * 2,
+      });
+    }
+  }
+  for (let i = 0; i < 26; i++) {
+    rocks.push({
+      x: range(rng, 300, WORLD.size - 300),
+      y: range(rng, 300, WORLD.size - 300),
+      r: range(rng, 4, 12),
+      seed: Math.floor(rng() * 1e9),
+      rot: rng() * Math.PI * 2,
     });
   }
-  return fields;
+  return rocks;
+}
+
+// Nebula clouds for the backdrop, in three parallax layers: a far wash
+// of huge soft fields, the main mid layer, and near bright wisps — so the
+// sky reads deep instead of flat. Each layer is a field list the renderer
+// bakes into its own seamless tile.
+export function nebulaFields(seed) {
+  const palettes = {
+    far: [
+      [64, 32, 130],   // deep violet
+      [12, 70, 110],   // abyss teal
+      [110, 36, 90],   // wine rose
+      [20, 44, 140],   // midnight blue
+    ],
+    main: [
+      [88, 44, 150],   // violet
+      [16, 92, 120],   // teal
+      [150, 52, 96],   // magenta rose
+      [30, 60, 160],   // deep blue
+      [170, 92, 34],   // ember amber
+      [22, 120, 96],   // jade
+      [190, 60, 60],   // ember red
+      [40, 110, 170],  // bright azure
+    ],
+    near: [
+      [220, 110, 60],  // bright ember
+      [200, 70, 160],  // bright magenta
+      [70, 190, 220],  // bright cyan
+      [150, 90, 240],  // bright violet
+    ],
+  };
+  const make = (key, count, rLo, rHi) => {
+    const rng = mulberry32((seed ^ 0x51ab) + key.length * 7919 + key.charCodeAt(0));
+    const fields = [];
+    for (let i = 0; i < count; i++) {
+      fields.push({
+        x: range(rng, 0, WORLD.size),
+        y: range(rng, 0, WORLD.size),
+        r: range(rng, rLo, rHi),
+        colour: palettes[key][i % palettes[key].length],
+      });
+    }
+    return fields;
+  };
+  return {
+    far: make('far', 8, 2200, 4200),
+    main: make('main', 15, 1300, 3200),
+    near: make('near', 7, 420, 950),
+  };
 }

@@ -40,6 +40,7 @@ export function stepScanner(state, scanner, dt, onChart) {
   const { x, y } = state.ship;
   for (const body of state.sector.bodies) {
     if (body.charted) continue;
+    if (body.kind === 'moon') continue;   // moons are dressing, not targets
     const dx = body.x - x;
     const dy = body.y - y;
     if (dx * dx + dy * dy < r * r) {
@@ -57,6 +58,7 @@ export function surveyTarget(state) {
   let bestDist = Infinity;
   for (const body of state.sector.bodies) {
     if (!body.charted || body.catalogued) continue;
+    if (body.kind === 'moon') continue;   // moons are dressing, not targets
     const d = Math.hypot(body.x - x, body.y - y) - body.radius;
     if (d < bestDist) {
       bestDist = d;
